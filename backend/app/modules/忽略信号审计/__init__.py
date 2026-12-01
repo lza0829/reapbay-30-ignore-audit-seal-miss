@@ -10,7 +10,9 @@
 4. 投递半截被掐整笔回滚，廊上不留幽灵忽略行，水位退回投递前；
 5. 不可忽略信号（SIGKILL / SIGSTOP）即使命中掩码也必须穿透；
 6. 证据按令号隔离，邻令禁串；升世代后旧审计只读；
-7. 忽略不计退出，收尸验差异区与退出账分列。
+7. 忽略不计退出，收尸验差异区与退出账分列；
+8. 忽略留证焊进同信号再投闸：忽略成功同票落留证，再投与改忽略先读留证，
+   无有效留证已忽略灯禁假亮（见 `忽略留证` 模块）。
 """
 
 from __future__ import annotations
@@ -220,6 +222,10 @@ def 设掩码(c: sqlite3.Connection, 进程号: str, 信号掩码: str) -> dict:
             累计 += 1
             c.execute("UPDATE 进程树 SET 信号掩码=?, 更新时=? WHERE 进程号=?", (规范, ts, 进程号))
             _写世代(c, 进程号, 世代, 累计, ts)
+            # 改忽略先读留证：旧留证作废另领，复用旧号回包锁死留证空。
+            from app.modules import 忽略留证
+
+            忽略留证.作废进程留证(c, 进程号, ts)
         else:
             _写世代(c, 进程号, 世代, 累计, ts)
     return {"ok": True, "进程号": 进程号, "信号掩码": 规范, "掩码位图": 位图(规范), "世代": 世代}
@@ -255,6 +261,9 @@ def 关窗(c: sqlite3.Connection, 进程号: str, 信号掩码: str | None = Non
                 世代 += 1
                 累计 += 1
                 c.execute("UPDATE 进程树 SET 信号掩码=?, 更新时=? WHERE 进程号=?", (规范, ts, 进程号))
+                from app.modules import 忽略留证
+
+                忽略留证.作废进程留证(c, 进程号, ts)
             _写世代(c, 进程号, 世代, 累计, ts)
         c.execute("DELETE FROM 掩码窗口 WHERE 进程号=?", (进程号,))
     return {"ok": True, "进程号": 进程号, "窗口": "关"}
@@ -308,6 +317,28 @@ def 校核(c: sqlite3.Connection, 令号: str) -> dict:
         "当前世代": 当前世代,
     }
     忽略 = 廊["状态"] == "掩码忽略"
+
+    from app.modules import 忽略留证
+
+    留证有效 = False
+    留证自洽 = False
+    if 忽略:
+        try:
+            留 = 忽略留证.最新留证(c, 目标, 忽略留证.信号号值(廊["信号名"]))
+        except 忽略留证.留证异常:
+            留 = None
+        留证自洽 = bool(留) and 忽略留证.自洽(c, 留)
+        留证有效 = bool(留) and 留["状态"] == "有效" and 留证自洽
+        基础.update(
+            {
+                "留证号": 留["留证号"] if 留 else None,
+                "留证摘要": 留["留证摘要"] if 留 else None,
+                "留证时": 留["时刻"] if 留 else None,
+                "留证状态": 留["状态"] if 留 else "无",
+                "留证有无": 留证有效,
+                "留证对拍": 留证自洽,
+            }
+        )
 
     if not 忽略:
         
@@ -371,6 +402,8 @@ def 校核(c: sqlite3.Connection, 令号: str) -> dict:
         说明 = "忽略证可核"
         有效 = True
 
+    if 有效 and not 留证有效:
+        说明 += "；留证缺失或被篡，已忽略灯禁假亮"
     旧世代 = int(证["世代"]) < 当前世代
     基础.update(
         {
@@ -389,7 +422,7 @@ def 校核(c: sqlite3.Connection, 令号: str) -> dict:
             "摘要对拍": 自洽["摘要对拍"],
             "核对位对拍": 自洽["核对位对拍"],
             "审计灯": "绿" if 有效 else "红",
-            "已忽略灯": "亮" if 有效 else "灭",
+            "已忽略灯": "亮" if (有效 and 留证有效) else "灭",
             "说明": 说明,
         }
     )
@@ -398,6 +431,8 @@ def 校核(c: sqlite3.Connection, 令号: str) -> dict:
 
 def 廊视图(c: sqlite3.Connection) -> list[dict]:
     """一条 LEFT JOIN 同时取廊行与忽略快照，保证令号与证据同屏原子刷新。"""
+    from app.modules import 忽略留证
+
     世代表 = {
         r["进程号"]: int(r["世代"])
         for r in c.execute("SELECT 进程号,世代 FROM 掩码世代").fetchall()
@@ -447,6 +482,22 @@ def 廊视图(c: sqlite3.Connection) -> list[dict]:
             out.append(项)
             continue
 
+        try:
+            留 = 忽略留证.最新留证(c, r["目标进程号"], 忽略留证.信号号值(r["信号名"]))
+        except 忽略留证.留证异常:
+            留 = None
+        留证自洽 = bool(留) and 忽略留证.自洽(c, 留)
+        留证有效 = bool(留) and 留["状态"] == "有效" and 留证自洽
+        项.update(
+            {
+                "留证号": 留["留证号"] if 留 else None,
+                "留证摘要": 留["留证摘要"] if 留 else None,
+                "留证时": 留["时刻"] if 留 else None,
+                "留证状态": 留["状态"] if 留 else "无",
+                "留证有无": 留证有效,
+                "留证对拍": 留证自洽,
+            }
+        )
         世代 = int(r["证_世代"]) if r["证_世代"] is not None else 0
         旧 = 世代 < 世代表.get(r["目标进程号"], 0)
         管理 = {
@@ -462,7 +513,7 @@ def 廊视图(c: sqlite3.Connection) -> list[dict]:
             项.update(管理)
             项.update({"忽略态": "已撕", "有证": False, "审计灯": "红", "已忽略灯": "灭"})
         else:
-            
+
             自洽 = (
                 r["证_掩码快照"] == 位图(r["证_掩码原文"])
                 and r["证_掩码摘要"]
@@ -471,7 +522,14 @@ def 廊视图(c: sqlite3.Connection) -> list[dict]:
             )
             if 自洽:
                 项.update(管理)
-                项.update({"忽略态": "有效", "有证": True, "审计灯": "绿", "已忽略灯": "亮"})
+                项.update(
+                    {
+                        "忽略态": "有效",
+                        "有证": True,
+                        "审计灯": "绿",
+                        "已忽略灯": "亮" if 留证有效 else "灭",
+                    }
+                )
             else:
                 项.update(管理)
                 项.update({"忽略态": "篡改", "有证": False, "审计灯": "红", "已忽略灯": "灭"})
@@ -540,6 +598,11 @@ def 重挂忽略(c: sqlite3.Connection, 令号: str) -> dict:
             raise 忽略审计异常("旧世代审计只读，禁重挂")
         if not _审计自洽(令号, 廊["目标进程号"], 廊["信号名"], a)["自洽"]:
             raise 忽略审计异常("忽略证不自洽，重挂整拒")
+        from app.modules import 忽略留证
+
+        留 = 忽略留证.最新留证(c, 廊["目标进程号"], 忽略留证.信号号值(廊["信号名"]))
+        if not (留 and 留["状态"] == "有效" and 忽略留证.自洽(c, 留)):
+            raise 忽略审计异常("留证缺失或被篡，无留证禁挂已忽略")
     return {"ok": True, "令号": 令号, "忽略态": "有效", "已忽略灯": "亮"}
 
 
@@ -558,6 +621,11 @@ def 汇总(c: sqlite3.Connection) -> dict:
         "WHERE g.状态!='掩码忽略'"
     ).fetchone()["n"]
     退出账 = c.execute("SELECT COUNT(*) n FROM 退出账").fetchone()["n"]
+    from app.modules import 忽略留证
+
+    缺留证 = 忽略留证.忽略缺留证(c)
+    留证篡 = 忽略留证.留证篡改(c)
+    留证汇 = 忽略留证.汇总(c)
     return {
         "总令数": 总令,
         "忽略令数": 忽略令,
@@ -566,9 +634,13 @@ def 汇总(c: sqlite3.Connection) -> dict:
         "已撕证数": 已撕,
         "缺证数": 缺证,
         "伪证数": 伪证,
+        "留证数": 留证汇["留证数"],
+        "有效留证": 留证汇["有效留证"],
+        "缺留证数": len(缺留证),
+        "留证篡改数": len(留证篡),
         "退出账数": 退出账,
-        "说明": "忽略不计退出；忽略证据与投递同笔",
-        "valid": 缺证 == 0 and 伪证 == 0,
+        "说明": "忽略不计退出；忽略证据与投递同笔；无留证不得维持忽略绿",
+        "valid": 缺证 == 0 and 伪证 == 0 and len(缺留证) == 0 and len(留证篡) == 0,
     }
 
 

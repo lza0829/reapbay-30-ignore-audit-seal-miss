@@ -34,8 +34,8 @@ export default function 信号廊() {
     <div>
       <h1 className="题">信号廊</h1>
       <p className="述">
-        向运行中进程投递信号。命中掩码且信号可忽略 → 记「掩码忽略」并与忽略证据同笔；
-        无证不得亮已忽略。SIGKILL / SIGSTOP 即使命中掩码也穿透。
+        向运行中进程投递信号。命中掩码且信号可忽略 → 记「掩码忽略」并与忽略证据、忽略留证同笔；
+        同信号再投先读留证，无证不得亮已忽略。SIGKILL / SIGSTOP 即使命中掩码也穿透。
       </p>
       {err && <pre className="码">{err}</pre>}
       {msg && <pre className="码">{msg}</pre>}
@@ -82,6 +82,13 @@ export default function 信号廊() {
           { key: "忽略态", title: "忽略态" },
           { key: "有证", title: "有证", render: (r) => (r.有证 ? "有" : "无") },
           { key: "掩码快照", title: "快照(hex)", render: (r) => r.掩码快照 || "—" },
+          { key: "留证号", title: "留证号", render: (r) => r.留证号 || "—" },
+          {
+            key: "留证有无",
+            title: "留证",
+            className: (r) => (r.状态 === "掩码忽略" ? (r.留证有无 ? "通" : "拒") : ""),
+            render: (r) => (r.状态 === "掩码忽略" ? (r.留证有无 ? "有" : "无") : "—"),
+          },
           { key: "窗口", title: "窗口" },
           { key: "水位", title: "水位" },
           {

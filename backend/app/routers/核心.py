@@ -278,6 +278,43 @@ def 夹具穿透():
         c.close()
 
 
+@api.get("/夹具/忽略留证册")
+def 夹具忽略留证册():
+    c = 连接()
+    try:
+        return 夹具卡匣.跑忽略留证册(c)
+    finally:
+        c.close()
+
+
+@api.get("/夹具/假忽略缺口册")
+def 夹具假忽略缺口册():
+    c = 连接()
+    try:
+        return 夹具卡匣.跑假忽略缺口册(c)
+    finally:
+        c.close()
+
+
+class 揭证入(BaseModel):
+    留证号: str | None = None
+    进程号: str | None = None
+    信号名: str | None = None
+
+
+@api.post("/忽略留证/揭证")
+def 揭留证(body: 揭证入):
+    from app.modules import 忽略留证
+
+    c = 连接()
+    try:
+        return 忽略留证.揭证(c, 留证号=body.留证号, 进程号=body.进程号, 信号名=body.信号名)
+    except 忽略留证.留证异常 as e:
+        raise HTTPException(409, str(e)) from e
+    finally:
+        c.close()
+
+
 @api.get("/退出账")
 def 列退出():
     c = 连接()
